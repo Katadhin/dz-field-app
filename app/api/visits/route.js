@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
-import { ensureVisitSchema, saveVisit } from "../../../lib/db";
+import {
+  ensureVisitSchema,
+  saveVisit,
+  ensureEntriesSchema,
+  saveEntries,
+  saveCorrections,
+} from "../../../lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +32,26 @@ export async function POST(req) {
       source: body.source,
       captured_at: body.captured_at,
     });
-    return NextResponse.json({ ok: true, id: String(saved.id) });
+
+    // If the rep confirmed sorted bullets, save them and log any fixes they
+    // made. The raw note is always saved above no matter what; entries are the
+    // confirmed extra. A failure here must not lose the visit, so it is caught
+    // and reported without failing the whole save.
+    const entries = Array.isArray(body.entries) ? body.entries : null;
+    const corrections = Array.isArray(body.corrections) ? body.corrections : null;
+    let entriesSaved = false;
+    if ((entries && entries.length) || (corrections && corrections.length)) {
+      try {
+        await ensureEntriesSchema();
+        if (entries && entries.length) await saveEntries(body.client_id, entries);
+        if (corrections && corrections.length) await saveCorrections(body.client_id, corrections);
+        entriesSaved = true;
+      } catch {
+        entriesSaved = false;
+      }
+    }
+
+    return NextResponse.json({ ok: true, id: String(saved.id), entriesSaved });
   } catch (err) {
     // No database yet, or it is unreachable. The phone keeps the capture in its
     // outbox and tries again later.

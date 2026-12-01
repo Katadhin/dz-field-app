@@ -93,11 +93,12 @@ export default function SortTester({ hasKey }) {
                   {items.map((e, i) => (
                     <div className="entry" key={i}>
                       <div className="entry-top">
-                        <span className="entry-label">{e.label}</span>
+                        <span className="entry-label">{e.type}</span>
                         <span className={`conf ${e.confidence < 0.6 ? "low" : ""}`}>
                           {Math.round(e.confidence * 100)}%
                         </span>
                       </div>
+                      {e.bullet ? <div className="entry-bullet">{e.bullet}</div> : null}
                       <div className="entry-words">{e.rep_words}</div>
                     </div>
                   ))}

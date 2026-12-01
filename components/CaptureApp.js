@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Recap from "./Recap";
 
 const REP_KEY = "dz_rep";
 const OUTBOX_KEY = "dz_outbox";
@@ -59,6 +60,14 @@ export default function CaptureApp() {
 
   const [installEvent, setInstallEvent] = useState(null);
   const [iosHint, setIosHint] = useState(false);
+
+  // Recap flow: the sorted bullets the rep is confirming, the saved "before"
+  // values so we can log what they changed, and the visit waiting to be saved.
+  const [recapEntries, setRecapEntries] = useState([]);
+  const [recapOriginal, setRecapOriginal] = useState({});
+  const [recapTypes, setRecapTypes] = useState([]);
+  const [recapVendors, setRecapVendors] = useState([]);
+  const [pendingVisit, setPendingVisit] = useState(null);
 
   const recRef = useRef(null);
 
@@ -161,6 +170,25 @@ export default function CaptureApp() {
     }
   }
 
+  // Saves a visit and shows the right banner. Works online (post now) or off
+  // (queue in the outbox). The full item may carry confirmed entries.
+  async function saveVisitItem(item) {
+    setStatus("saving");
+    const ok = navigator.onLine ? await postVisit(item) : false;
+    if (ok) {
+      setStatus("saved");
+    } else {
+      const items = readOutbox();
+      items.push(item);
+      writeOutbox(items);
+      setPending(items.length);
+      setStatus("queued");
+    }
+    setStore("");
+    setNote("");
+    localStorage.removeItem(DRAFT_KEY);
+  }
+
   async function submit() {
     const text = note.trim();
     if (!text) return;
@@ -178,20 +206,84 @@ export default function CaptureApp() {
       captured_at: new Date().toISOString(),
     };
 
-    setStatus("saving");
-    const ok = navigator.onLine ? await postVisit(item) : false;
-    if (ok) {
-      setStatus("saved");
-    } else {
-      const items = readOutbox();
-      items.push(item);
-      writeOutbox(items);
-      setPending(items.length);
-      setStatus("queued");
+    // Online, try to sort the note so the rep can confirm. If the sorter is off
+    // or returns nothing, or we are offline, save the raw note straight away so
+    // nothing is ever lost waiting on the AI.
+    if (navigator.onLine) {
+      setStatus("saving");
+      try {
+        const res = await fetch("/api/recap", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ note_text: text }),
+        });
+        const data = await res.json();
+        if (data && data.ready && Array.isArray(data.entries) && data.entries.length) {
+          const withIds = data.entries.map((e) => ({ ...e, _id: genId() }));
+          setRecapEntries(withIds);
+          setRecapOriginal(
+            Object.fromEntries(withIds.map((e) => [e._id, { type: e.type, vendor: e.vendor }]))
+          );
+          setRecapTypes(data.types || []);
+          setRecapVendors(data.vendors || []);
+          setPendingVisit(item);
+          setStatus("idle");
+          setView("recap");
+          return;
+        }
+      } catch {}
     }
-    setStore("");
-    setNote("");
-    localStorage.removeItem(DRAFT_KEY);
+
+    await saveVisitItem(item);
+  }
+
+  function changeType(id, type) {
+    setRecapEntries((rows) => rows.map((e) => (e._id === id ? { ...e, type } : e)));
+  }
+
+  function changeVendor(id, vendor) {
+    setRecapEntries((rows) => rows.map((e) => (e._id === id ? { ...e, vendor } : e)));
+  }
+
+  function removeEntry(id) {
+    setRecapEntries((rows) => rows.filter((e) => e._id !== id));
+  }
+
+  // Rep confirmed the recap. Attach the kept entries and log any type or vendor
+  // the rep changed, then save the whole visit.
+  async function confirmRecap() {
+    const item = pendingVisit;
+    if (!item) {
+      setView("app");
+      return;
+    }
+    const entries = recapEntries.map(({ _id, ...e }) => e);
+    const corrections = [];
+    for (const e of recapEntries) {
+      const orig = recapOriginal[e._id];
+      if (orig && (orig.type !== e.type || orig.vendor !== e.vendor)) {
+        corrections.push({
+          rep_words: e.rep_words,
+          from_type: orig.type,
+          to_type: e.type,
+          from_vendor: orig.vendor,
+          to_vendor: e.vendor,
+        });
+      }
+    }
+    await saveVisitItem({ ...item, entries, corrections });
+    setPendingVisit(null);
+    setRecapEntries([]);
+    setView("app");
+  }
+
+  // Rep skipped sorting. Save the raw note only.
+  async function skipRecap() {
+    const item = pendingVisit;
+    setPendingVisit(null);
+    setRecapEntries([]);
+    setView("app");
+    if (item) await saveVisitItem(item);
   }
 
   async function doInstall() {
@@ -253,6 +345,25 @@ export default function CaptureApp() {
             </button>
           </div>
         </main>
+      </div>
+    );
+  }
+
+  if (view === "recap") {
+    return (
+      <div className="app">
+        <Topbar />
+        <Recap
+          entries={recapEntries}
+          types={recapTypes}
+          vendors={recapVendors}
+          saving={status === "saving"}
+          onChangeType={changeType}
+          onChangeVendor={changeVendor}
+          onRemove={removeEntry}
+          onConfirm={confirmRecap}
+          onSkip={skipRecap}
+        />
       </div>
     );
   }
